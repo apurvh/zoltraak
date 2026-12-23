@@ -19,6 +19,34 @@ type SaveFailure = 'retrying' | 'stopped' | null
 
 const DOCUMENT_SYNC_CHANNEL = 'zoltraak-document-sync'
 const CURRENT_PAGE_HINT = 'zoltraak-current-page'
+const RELOAD_JOURNAL = 'zoltraak-reload-journal'
+
+// IndexedDB commits are asynchronous and can be cancelled by immediate reload.
+// Keep a best-effort, same-tab journal only while leaving with unsaved work.
+function keepReloadJournal(document: ZoltraakDocument, previous?: ZoltraakDocument) {
+	try {
+		sessionStorage.setItem(RELOAD_JOURNAL, JSON.stringify({ document, previous }))
+		return true
+	} catch { return false }
+}
+function clearReloadJournal() {
+	try { sessionStorage.removeItem(RELOAD_JOURNAL) } catch { /* Storage unavailable. */ }
+}
+async function recoverReloadJournal() {
+	let journal: string | null = null
+	try { journal = sessionStorage.getItem(RELOAD_JOURNAL) } catch { return false }
+	if (!journal) return false
+	let pending: { document: ZoltraakDocument; previous?: ZoltraakDocument }
+	try { pending = JSON.parse(journal) } catch { clearReloadJournal(); return false }
+	if (!pending?.document || !Array.isArray(pending.document.pages) || !pending.document.pages.length) {
+		clearReloadJournal()
+		return false
+	}
+	// Do not delete the journal before the transactional save succeeds.
+	await saveDocument(pending.document, pending.previous)
+	clearReloadJournal()
+	return true
+}
 
 // Page selection is tiny and can be saved synchronously. An immediate reload
 // may interrupt the asynchronous IndexedDB transaction, but must not change
@@ -70,6 +98,7 @@ export function useZoltraakDocument(onExternalDocument?: (document: ZoltraakDocu
 				if (broadcastDocumentRef.current === broadcastBase) broadcastDocumentRef.current = nextDocument
 			}
 			savedDocumentRef.current = nextDocument
+			if (documentRef.current === nextDocument) clearReloadJournal()
 			if (retryCountRef.current !== null) {
 				if (documentRef.current === nextDocument) {
 					retryCountRef.current = null
@@ -159,15 +188,28 @@ export function useZoltraakDocument(onExternalDocument?: (document: ZoltraakDocu
 
 	React.useEffect(() => {
 		const flush = () => { void saveQueueRef.current!.flush() }
+		const flushOnLeave = (event: Event) => {
+			const latest = documentRef.current
+			if (!temporarySessionRef.current && latest && latest !== savedDocumentRef.current) {
+				const journaled = keepReloadJournal(latest, savedDocumentRef.current)
+				// A full/disabled storage area cannot reliably retain an abrupt
+				// reload. Ask before leaving rather than silently discard edits.
+				if (!journaled && event.type === 'beforeunload') {
+					event.preventDefault()
+					;(event as BeforeUnloadEvent).returnValue = ''
+				}
+			}
+			flush()
+		}
 		const onVisibilityChange = () => { if (globalThis.document.visibilityState === 'hidden') flush() }
 		// Flush while the page is still alive, before reload, navigation or backgrounding.
-		window.addEventListener('pagehide', flush)
-		window.addEventListener('beforeunload', flush)
+		window.addEventListener('pagehide', flushOnLeave)
+		window.addEventListener('beforeunload', flushOnLeave)
 		globalThis.document.addEventListener('visibilitychange', onVisibilityChange)
 		return () => {
 			flush()
-			window.removeEventListener('pagehide', flush)
-			window.removeEventListener('beforeunload', flush)
+			window.removeEventListener('pagehide', flushOnLeave)
+			window.removeEventListener('beforeunload', flushOnLeave)
 			globalThis.document.removeEventListener('visibilitychange', onVisibilityChange)
 		}
 	}, [])
@@ -180,10 +222,13 @@ export function useZoltraakDocument(onExternalDocument?: (document: ZoltraakDocu
 			try {
 				// Browsers without IndexedDB can still draw in this tab.
 				const temporary = !globalThis.indexedDB
-				const loaded = temporary ? createDefaultDocument() : withRememberedPage(await loadDocument(() => {
+				let loaded = temporary ? createDefaultDocument() : await loadDocument(() => {
 					if (isMounted) setLoadState('blocked')
-				}))
+				})
 				if (!isMounted) return
+				if (!temporary && await recoverReloadJournal()) loaded = await loadDocument()
+				if (!isMounted) return
+				loaded = withRememberedPage(loaded)
 				temporarySessionRef.current = temporary
 				documentRef.current = loaded
 				savedDocumentRef.current = loaded

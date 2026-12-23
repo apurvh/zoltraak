@@ -231,3 +231,25 @@ test('concurrent drawing changes preserve a conflict copy when tab sync is delay
 	expect(copy.ids[1]).not.toEqual(firstVersion[1])
 	await expect(other.getByRole('alert').filter({ hasText: 'conflict copy' })).toBeVisible()
 })
+
+test('immediate reload recovers an uncommitted edit even when the final database write fails', async ({ page }) => {
+	await page.goto('/')
+	await page.waitForFunction(() => window.__zoltraakTestApi?.getCurrentToolId())
+	await page.evaluate(() => window.__zoltraakTestApi!.resetDocument())
+	await page.evaluate(() => {
+		const put = IDBObjectStore.prototype.put
+		IDBObjectStore.prototype.put = function (...args) {
+			if (this.name === 'pages') throw new DOMException('Forced failure during unload', 'QuotaExceededError')
+			return put.apply(this, args)
+		}
+	})
+	await page.keyboard.press('r')
+	await page.mouse.move(400, 180)
+	await page.mouse.down()
+	await page.mouse.move(530, 300)
+	await page.mouse.up()
+	await expect.poll(() => page.evaluate(() => window.__zoltraakTestApi?.getShapes().length)).toBe(1)
+	await page.reload()
+	await expect.poll(() => page.evaluate(() => window.__zoltraakTestApi?.getShapes().length)).toBe(1)
+	expect(await page.evaluate(() => sessionStorage.getItem('zoltraak-reload-journal'))).toBeNull()
+})
