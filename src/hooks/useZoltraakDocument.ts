@@ -88,17 +88,37 @@ export function useZoltraakDocument(onExternalDocument?: (document: ZoltraakDocu
 			setDocument(documentRef.current)
 			if (temporarySessionRef.current) return
 			const broadcastBase = broadcastDocumentRef.current
-			const conflicts = await saveDocument(nextDocument, savedDocumentRef.current)
+			const savedBase = savedDocumentRef.current
+			const { conflicts, conflictPageIds, skippedStaleScene } = await saveDocument(nextDocument, savedBase)
 			if (conflicts.length) {
 				setHasConflictCopy(true)
-			} else {
+			} else if (!skippedStaleScene) {
 				// Publish only a committed snapshot, and never advertise a local
 				// conflict copy as if it had overwritten the original shared page.
-				broadcastChannelRef.current?.postMessage(createDocumentPatch(nextDocument, broadcastBase, tabIdRef.current))
+				broadcastChannelRef.current?.postMessage(createDocumentPatch(nextDocument, savedBase, tabIdRef.current))
 				if (broadcastDocumentRef.current === broadcastBase) broadcastDocumentRef.current = nextDocument
 			}
-			savedDocumentRef.current = nextDocument
-			if (documentRef.current === nextDocument) clearReloadJournal()
+			if (skippedStaleScene || conflicts.length) {
+				const canonical = await loadDocument()
+				if (documentRef.current === nextDocument) {
+					// Refresh a stale viewport from the committed drawing. After an
+					// actual conflict continue on the preserved copy, not the original.
+					const currentPageId = conflictPageIds.at(-1) ?? canonical.currentPageId
+					const resolved = { ...canonical, currentPageId }
+					documentRef.current = resolved
+					savedDocumentRef.current = canonical
+					broadcastDocumentRef.current = canonical
+					rememberCurrentPage(currentPageId)
+					setDocument(resolved)
+					onExternalDocumentRef.current?.(resolved)
+					clearReloadJournal()
+				}
+				// If more edits arrived, retain the original base for their conflict
+				// check rather than claiming those edits were based on canonical.
+			} else {
+				savedDocumentRef.current = nextDocument
+				if (documentRef.current === nextDocument) clearReloadJournal()
+			}
 			if (retryCountRef.current !== null) {
 				if (documentRef.current === nextDocument) {
 					retryCountRef.current = null

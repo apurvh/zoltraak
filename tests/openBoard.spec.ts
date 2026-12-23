@@ -199,7 +199,7 @@ test('divergent same-page writes retain both drawings and their images', async (
 		const a = { ...base, updatedAt: base.updatedAt + 2, pages: [{ ...base.pages[0], updatedAt: base.updatedAt + 2, revision: 'a', elements: [shape('a')], files: { a: file('a') } }] }
 		const b = { ...base, updatedAt: base.updatedAt + 1, pages: [{ ...base.pages[0], updatedAt: base.updatedAt + 1, revision: 'b', elements: [shape('b')], files: { b: file('b') } }] }
 		await saveDocument(a, base)
-		const conflicts = await saveDocument(b, base)
+		const { conflicts } = await saveDocument(b, base)
 		const board = await loadDocument()
 		return { conflicts, pages: board.pages.map(p => ({ name: p.name, elements: p.elements.map(e => e.id), files: Object.keys(p.files) })) }
 	})

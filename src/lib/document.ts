@@ -452,6 +452,8 @@ export async function saveDocument(document: ZoltraakDocument, previous?: Zoltra
 			if (!stored || !previousIds.has(id) || persistedPageIds.has(id)) storedIds.add(id)
 		}
 		const conflicts: string[] = []
+		const conflictPageIds: string[] = []
+		let skippedStaleScene = false
 		for (const page of document.pages) {
 			const oldPage = previousPages.get(page.id)
 			// The previous in-memory document is not proof a row was committed.
@@ -460,7 +462,15 @@ export async function saveDocument(document: ZoltraakDocument, previous?: Zoltra
 			if (!storedIds.has(page.id) || (page === oldPage && persistedPageIds.has(page.id))) continue
 			const storedPage = await pages.get(page.id)
 			// A recovery placeholder must never overwrite a real page restored by another tab.
-			if (storedPage && page.recoveredMissingPage && !storedPage.recoveredMissingPage) continue
+			if (storedPage && page.recoveredMissingPage && !storedPage.recoveredMissingPage) { skippedStaleScene = true; continue }
+			// A viewport-only write can become stale even if the sender's scene
+			// object was mutated in place. Never replace committed geometry with it.
+			if (storedPage && oldPage && oldPage.sceneRevision !== undefined &&
+				getSceneRevision(page.elements) === oldPage.sceneRevision &&
+				getSceneRevision(storedPage.elements) !== oldPage.sceneRevision) {
+				skippedStaleScene = true
+				continue
+			}
 			const sameBase = storedPage && oldPage && (storedPage.revision && oldPage.revision
 				? storedPage.revision === oldPage.revision : storedPage.updatedAt === oldPage.updatedAt)
 			if (storedPage && oldPage && !sameBase &&
@@ -470,7 +480,7 @@ export async function saveDocument(document: ZoltraakDocument, previous?: Zoltra
 				// A mere viewport change must not replace that scene. For actual
 				// divergent edits, retain both complete drawings instead of silently
 				// choosing a winner by timestamp. Do not overwrite either original.
-				if (oldPage.sceneRevision !== undefined ? getSceneRevision(page.elements) === oldPage.sceneRevision : sameScene(page.elements, oldPage.elements)) continue
+				if (oldPage.sceneRevision !== undefined ? getSceneRevision(page.elements) === oldPage.sceneRevision : sameScene(page.elements, oldPage.elements)) { skippedStaleScene = true; continue }
 				const id = createId()
 				const { files: conflictFiles, ...conflictPage } = page
 				const name = page.name + ' (conflict copy)'
@@ -478,12 +488,13 @@ export async function saveDocument(document: ZoltraakDocument, previous?: Zoltra
 				for (const [fileId, file] of Object.entries(conflictFiles)) await files.put({ pageId: id, file }, [id, fileId])
 				storedIds.add(id)
 				conflicts.push(name)
+				conflictPageIds.push(id)
 				continue
 			}
 			// A newer viewport timestamp alone cannot suppress an actual edit
 			// based on the same scene. Conflicting scenes were handled above.
 			if (storedPage && storedPage.updatedAt > page.updatedAt &&
-				(!oldPage || sameScene(page.elements, oldPage.elements))) continue
+				(!oldPage || sameScene(page.elements, oldPage.elements))) { skippedStaleScene = true; continue }
 			const { files: pageFiles, ...pageData } = page
 			await pages.put({ ...pageData, sceneRevision: getSceneRevision(page.elements), updatedAt: Math.max(page.updatedAt, storedPage?.updatedAt ?? 0) }, page.id)
 			for (const [id, file] of Object.entries(pageFiles)) {
@@ -504,7 +515,7 @@ export async function saveDocument(document: ZoltraakDocument, previous?: Zoltra
 			await documents.put({ ...rest, currentPageId, pageIds: [...storedIds] }, DOCUMENT_KEY)
 		}
 		await transaction.done
-		return conflicts
+		return { conflicts, conflictPageIds, skippedStaleScene }
 	} catch (error) {
 		try { transaction.abort() } catch { /* It may already have aborted. */ }
 		await transaction.done.catch(() => {})
