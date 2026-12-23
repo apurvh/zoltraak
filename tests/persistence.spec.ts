@@ -184,3 +184,72 @@ test('failed saves stay visible and retry saves the latest drawing', async ({ pa
 	await page.reload()
 	await expect.poll(() => page.evaluate(() => window.__zoltraakTestApi?.getShapes().length)).toBe(2)
 })
+
+test('concurrent drawing changes preserve a conflict copy when tab sync is delayed', async ({ page, context }) => {
+	await context.addInitScript(() => {
+		const Original = window.BroadcastChannel
+		window.BroadcastChannel = class extends Original {
+			postMessage(value: any) {
+				if (this.name !== 'zoltraak-document-sync') super.postMessage(value)
+			}
+		}
+	})
+	const draw = async (tab: typeof page, x: number) => {
+		await tab.keyboard.press('r')
+		await tab.mouse.move(x, 180)
+		await tab.mouse.down()
+		await tab.mouse.move(x + 80, 280)
+		await tab.mouse.up()
+	}
+	const read = (tab: typeof page) => tab.evaluate(async () => {
+		const path = '/src/lib/document.ts'
+		const { loadDocument } = await import(path) as typeof import('../src/lib/document')
+		return (await loadDocument()).pages.map(p => ({ name: p.name, ids: p.elements.filter(e => !e.isDeleted).map(e => e.id) }))
+	})
+	await page.goto('/')
+	await page.waitForFunction(() => window.__zoltraakTestApi?.getCurrentToolId())
+	await page.evaluate(() => window.__zoltraakTestApi!.resetDocument())
+	await draw(page, 420)
+	await expect.poll(async () => (await read(page))[0]?.ids.length).toBe(1)
+
+	const other = await context.newPage()
+	await other.goto('/')
+	await other.waitForFunction(() => window.__zoltraakTestApi?.getShapes().length === 1)
+	await page.bringToFront()
+	await draw(page, 610)
+	await expect.poll(async () => (await read(page))[0]?.ids.length).toBe(2)
+	const firstVersion = (await read(page))[0].ids
+
+	await other.bringToFront()
+	await draw(other, 800)
+	await expect.poll(async () => (await read(other)).filter(p => p.name.includes('conflict copy')).length).toBeGreaterThan(0)
+	const stored = await read(other)
+	expect(stored[0].ids).toEqual(firstVersion)
+	const copy = stored.find(p => p.name.includes('conflict copy'))!
+	expect(copy.ids).toHaveLength(2)
+	expect(copy.ids[0]).toEqual(firstVersion[0])
+	expect(copy.ids[1]).not.toEqual(firstVersion[1])
+	await expect(other.getByRole('alert').filter({ hasText: 'conflict copy' })).toBeVisible()
+})
+
+test('immediate reload recovers an uncommitted edit even when the final database write fails', async ({ page }) => {
+	await page.goto('/')
+	await page.waitForFunction(() => window.__zoltraakTestApi?.getCurrentToolId())
+	await page.evaluate(() => window.__zoltraakTestApi!.resetDocument())
+	await page.evaluate(() => {
+		const put = IDBObjectStore.prototype.put
+		IDBObjectStore.prototype.put = function (...args) {
+			if (this.name === 'pages') throw new DOMException('Forced failure during unload', 'QuotaExceededError')
+			return put.apply(this, args)
+		}
+	})
+	await page.keyboard.press('r')
+	await page.mouse.move(400, 180)
+	await page.mouse.down()
+	await page.mouse.move(530, 300)
+	await page.mouse.up()
+	await expect.poll(() => page.evaluate(() => window.__zoltraakTestApi?.getShapes().length)).toBe(1)
+	await page.reload()
+	await expect.poll(() => page.evaluate(() => window.__zoltraakTestApi?.getShapes().length)).toBe(1)
+	expect(await page.evaluate(() => sessionStorage.getItem('zoltraak-reload-journal'))).toBeNull()
+})

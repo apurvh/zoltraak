@@ -162,3 +162,102 @@ test('an entirely missing board is explicitly labeled instead of silently reset'
 	expect(await page.evaluate(() => window.__zoltraakTestApi!.getCurrentPageId())).toBe('missing-only')
 	expect(await page.evaluate(() => window.__zoltraakTestApi!.getPages()[0].name)).toContain('drawing data missing')
 })
+
+test('independent page creation from two stale snapshots survives reload', async ({ page }) => {
+	await page.route('**/storage-fixture', route => route.fulfill({ contentType: 'text/html', body: '<title>Fixture</title>' }))
+	await page.goto('/storage-fixture')
+	const names = await page.evaluate(async () => {
+		const path = '/src/lib/document.ts'
+		const { loadDocument, saveDocument, createBlankPage } = await import(path) as typeof import('../src/lib/document')
+		const base = await loadDocument()
+		await saveDocument(base)
+		const first = createBlankPage('First independent page')
+		const second = createBlankPage('Second independent page')
+		// A slower writer has a lower timestamp but commits after the newer writer.
+		const a = { ...base, updatedAt: base.updatedAt + 2, currentPageId: first.id, pages: [...base.pages, first] }
+		const b = { ...base, updatedAt: base.updatedAt + 1, currentPageId: second.id, pages: [...base.pages, second] }
+		await saveDocument(a, base)
+		await saveDocument(b, base)
+		return (await loadDocument()).pages.map(page => page.name).sort()
+	})
+	expect(names).toEqual(['First independent page', 'Page 1', 'Second independent page'])
+	await page.goto('/')
+	await expect(page.locator('canvas.interactive')).toBeVisible()
+	expect(await page.evaluate(() => window.__zoltraakTestApi!.getPages().map(page => page.name).sort())).toEqual(names)
+})
+
+test('divergent same-page writes retain both drawings and their images', async ({ page }) => {
+	await page.route('**/storage-fixture', route => route.fulfill({ contentType: 'text/html', body: '<title>Fixture</title>' }))
+	await page.goto('/storage-fixture')
+	const result = await page.evaluate(async () => {
+		const path = '/src/lib/document.ts'
+		const { loadDocument, saveDocument } = await import(path) as typeof import('../src/lib/document')
+		const base = await loadDocument()
+		await saveDocument(base)
+		const shape = (id: string) => ({ id, type: 'image', fileId: id, version: 1, versionNonce: 1, isDeleted: false }) as any
+		const file = (id: string) => ({ id, dataURL: 'data:image/svg+xml,<svg/>', mimeType: 'image/svg+xml', created: 1 }) as any
+		const a = { ...base, updatedAt: base.updatedAt + 2, pages: [{ ...base.pages[0], updatedAt: base.updatedAt + 2, revision: 'a', elements: [shape('a')], files: { a: file('a') } }] }
+		const b = { ...base, updatedAt: base.updatedAt + 1, pages: [{ ...base.pages[0], updatedAt: base.updatedAt + 1, revision: 'b', elements: [shape('b')], files: { b: file('b') } }] }
+		await saveDocument(a, base)
+		const { conflicts } = await saveDocument(b, base)
+		const board = await loadDocument()
+		return { conflicts, pages: board.pages.map(p => ({ name: p.name, elements: p.elements.map(e => e.id), files: Object.keys(p.files) })) }
+	})
+	expect(result).toEqual({ conflicts: ['Page 1 (conflict copy)'], pages: [
+		{ name: 'Page 1', elements: ['a'], files: ['a'] },
+		{ name: 'Page 1 (conflict copy)', elements: ['b'], files: ['b'] },
+	] })
+})
+
+test('unlisted committed pages and their attachments can be reopened', async ({ page }) => {
+	await page.route('**/storage-fixture', route => route.fulfill({ contentType: 'text/html', body: '<title>Fixture</title>' }))
+	await page.goto('/storage-fixture')
+	const recovered = await page.evaluate(async () => {
+		const path = '/src/lib/document.ts'
+		const { loadDocument, saveDocument, createBlankPage } = await import(path) as typeof import('../src/lib/document')
+		const base = await loadDocument()
+		const unlisted = createBlankPage('Unlisted drawing')
+		await saveDocument({ ...base, pages: [...base.pages, unlisted] })
+		const db = await new Promise<IDBDatabase>((resolve, reject) => {
+			const request = indexedDB.open('zoltraak')
+			request.onsuccess = () => resolve(request.result)
+			request.onerror = () => reject(request.error)
+		})
+		const tx = db.transaction(['documents', 'files'], 'readwrite')
+		tx.objectStore('documents').put({ schemaVersion: 1, updatedAt: base.updatedAt, pageIds: [base.currentPageId], currentPageId: base.currentPageId }, 'zoltraak-canvas')
+		tx.objectStore('files').put({ pageId: unlisted.id, file: { id: 'attachment', dataURL: 'data:image/svg+xml,<svg/>', mimeType: 'image/svg+xml', created: 1 } }, [unlisted.id, 'attachment'])
+		await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error) })
+		db.close()
+		const loaded = await loadDocument()
+		return loaded.pages.map(p => [p.name, Object.keys(p.files)])
+	})
+	expect(recovered).toEqual([['Page 1', []], ['Unlisted drawing', ['attachment']]])
+	await page.goto('/')
+	await expect(page.locator('canvas.interactive')).toBeVisible()
+	expect(await page.evaluate(() => window.__zoltraakTestApi!.getPages().map(page => page.name))).toEqual(['Page 1', 'Unlisted drawing'])
+})
+
+test('a missing manifest does not hide existing committed page rows', async ({ page }) => {
+	await page.route('**/storage-fixture', route => route.fulfill({ contentType: 'text/html', body: '<title>Fixture</title>' }))
+	await page.goto('/storage-fixture')
+	const recovered = await page.evaluate(async () => {
+		const path = '/src/lib/document.ts'
+		const { loadDocument, saveDocument } = await import(path) as typeof import('../src/lib/document')
+		const board = await loadDocument()
+		await saveDocument(board)
+		const db = await new Promise<IDBDatabase>((resolve, reject) => {
+			const request = indexedDB.open('zoltraak')
+			request.onsuccess = () => resolve(request.result)
+			request.onerror = () => reject(request.error)
+		})
+		const tx = db.transaction('documents', 'readwrite')
+		tx.objectStore('documents').delete('zoltraak-canvas')
+		await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error) })
+		db.close()
+		return [board.currentPageId, (await loadDocument()).currentPageId]
+	})
+	expect(recovered[1]).toBe(recovered[0])
+	await page.goto('/')
+	await expect(page.locator('canvas.interactive')).toBeVisible()
+	expect(await page.evaluate(() => window.__zoltraakTestApi!.getCurrentPageId())).toBe(recovered[0])
+})

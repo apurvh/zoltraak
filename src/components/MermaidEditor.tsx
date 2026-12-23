@@ -46,16 +46,21 @@ export function MermaidEditor({
 }: MermaidEditorProps) {
 	const [source, setSource] = React.useState('')
 	const [previewSvg, setPreviewSvg] = React.useState('')
-	const [previewWidth, setPreviewWidth] = React.useState(0)
-	const [previewHeight, setPreviewHeight] = React.useState(0)
 	const [error, setError] = React.useState('')
 	const [isRendering, setIsRendering] = React.useState(false)
 	const debounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+	const renderGeneration = React.useRef(0)
+	const latestSource = React.useRef('')
+	const [renderedSource, setRenderedSource] = React.useState<string | null>(null)
+	const validPreview = React.useRef<{ source: string; svg: string; width: number; height: number } | null>(null)
 
 	React.useEffect(() => {
 		if (!isOpen) return
 
 		const startSource = initialSource || DEFAULT_SOURCE
+		latestSource.current = startSource
+		validPreview.current = null
+		setRenderedSource(null)
 		setSource(startSource)
 		setError('')
 		setPreviewSvg('')
@@ -75,15 +80,20 @@ export function MermaidEditor({
 
 		return () => {
 			if (debounceRef.current) clearTimeout(debounceRef.current)
+			renderGeneration.current++
 			Vim.unmap('s', 'normal')
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [isOpen])
 
 	async function renderPreview(text: string) {
+		const generation = ++renderGeneration.current
+		validPreview.current = null
+		setRenderedSource(null)
 		if (!text.trim()) {
 			setPreviewSvg('')
 			setError('')
+			setIsRendering(false)
 			return
 		}
 
@@ -91,18 +101,24 @@ export function MermaidEditor({
 
 		try {
 			const result = await renderMermaidToSvg(text)
+			if (generation !== renderGeneration.current || text !== latestSource.current) return
+			validPreview.current = { source: text, ...result }
+			setRenderedSource(text)
 			setPreviewSvg(result.svg)
-			setPreviewWidth(result.width)
-			setPreviewHeight(result.height)
 			setError('')
 		} catch (err) {
-			setError(err instanceof Error ? err.message : 'Invalid Mermaid syntax')
+			if (generation === renderGeneration.current) setError(err instanceof Error ? err.message : 'Invalid Mermaid syntax')
 		} finally {
-			setIsRendering(false)
+			if (generation === renderGeneration.current) setIsRendering(false)
 		}
 	}
 
 	function handleSourceChange(value: string) {
+		latestSource.current = value
+		renderGeneration.current++
+		validPreview.current = null
+		setRenderedSource(null)
+		setIsRendering(!!value.trim())
 		setSource(value)
 
 		if (debounceRef.current) clearTimeout(debounceRef.current)
@@ -110,13 +126,14 @@ export function MermaidEditor({
 	}
 
 	function handleSubmit() {
-		if (!previewSvg || error) return
+		const preview = validPreview.current
+		if (!preview || preview.source !== latestSource.current) return
 
 		onSubmit({
-			source,
-			dataUrl: svgToDataUrl(previewSvg),
-			width: previewWidth,
-			height: previewHeight,
+			source: preview.source,
+			dataUrl: svgToDataUrl(preview.svg),
+			width: preview.width,
+			height: preview.height,
 			elementId: editingElementId,
 		})
 	}
@@ -132,7 +149,7 @@ export function MermaidEditor({
 	if (!isOpen) return null
 
 	const isEditing = editingElementId !== null
-	const canSubmit = !!previewSvg && !error && !isRendering
+	const canSubmit = !!previewSvg && renderedSource === source && !error && !isRendering
 
 	return (
 		<div className="mermaid-editor-backdrop">
