@@ -36,6 +36,8 @@ export type ZoltraakPage = {
 	id: string
 	name: string
 	updatedAt: number
+	// A missing page record cannot be reconstructed from its ID or image attachments.
+	recoveredMissingPage?: true
 	elements: readonly ExcalidrawElement[]
 	appState: StoredAppState
 	files: BinaryFiles
@@ -307,19 +309,25 @@ async function readSplitBoard(
 	stored: StoredDocument
 ) {
 	const [pages, files] = await Promise.all([
-		Promise.all(stored.pageIds.map(async (id) => {
-			const page = await transaction.objectStore('pages').get(id)
-			if (!page) throw new Error('A saved page could not be found.')
-			return page
-		})),
+		Promise.all(stored.pageIds.map((id) => transaction.objectStore('pages').get(id))),
 		transaction.objectStore('files').getAll(),
 	])
 	const filesByPage = groupFilesByPage(files)
 	const { pageIds: _pageIds, ...metadata } = stored
-	return normalizeDocument({
-		...metadata,
-		pages: pages.map((page) => ({ ...page, files: filesByPage.get(page.id) ?? {} })),
+	// One missing row must not prevent access to every other saved drawing. Keep
+	// its original ID and any surviving attachments; never pretend the missing
+	// drawing was recovered or discard the remaining pages.
+	const recoveredPages = pages.map((page, index): ZoltraakPage => {
+		const id = stored.pageIds[index]
+		return page
+			? { ...page, files: filesByPage.get(id) ?? {} }
+			: { ...createBlankPage('Recovered page (drawing data missing)'), id, updatedAt: 0,
+				recoveredMissingPage: true, files: filesByPage.get(id) ?? {} }
 	})
+	const current = pages.find((page) => page?.id === metadata.currentPageId)
+	const document = normalizeDocument({ ...metadata, pages: recoveredPages })
+	document.currentPageId = current?.id ?? recoveredPages.find((page) => !page.recoveredMissingPage)?.id ?? recoveredPages[0].id
+	return document
 }
 
 function groupFilesByPage(rows: ZoltraakDb['files']['value'][]) {
@@ -396,7 +404,8 @@ export async function saveDocument(document: ZoltraakDocument, previous?: Zoltra
 		const pages = transaction.objectStore('pages')
 		const files = transaction.objectStore('files')
 		const stored = await documents.get(DOCUMENT_KEY)
-		if (!stored || document.updatedAt >= (stored.updatedAt ?? 0)) {
+		const updatesMetadata = !stored || document.updatedAt >= (stored.updatedAt ?? 0)
+		if (updatesMetadata) {
 			const { pages: _pages, ...metadata } = document
 			await documents.put({ ...metadata, pageIds: document.pages.map((page) => page.id) }, DOCUMENT_KEY)
 			for (const oldPage of previous?.pages ?? []) {
@@ -405,15 +414,20 @@ export async function saveDocument(document: ZoltraakDocument, previous?: Zoltra
 				for (const key of await files.index('byPage').getAllKeys(oldPage.id)) await files.delete(key)
 			}
 		}
+		const persistedPageIds = updatesMetadata ? new Set(await pages.getAllKeys()) : undefined
 		for (const page of document.pages) {
 			const oldPage = previousPages.get(page.id)
-			if (page === oldPage) continue
+			// The previous in-memory document is not proof a row was committed.
+			// This matters on the very first save and when a different tab removed
+			// a page before this tab saved a newer manifest.
+			if (page === oldPage && (!persistedPageIds || persistedPageIds.has(page.id))) continue
 			const storedPage = await pages.get(page.id)
-			if (storedPage && storedPage.updatedAt > page.updatedAt) continue
+			// A recovery placeholder must never overwrite a real page restored by another tab.
+			if (storedPage && (storedPage.updatedAt > page.updatedAt || (page.recoveredMissingPage && !storedPage.recoveredMissingPage))) continue
 			const { files: pageFiles, ...pageData } = page
 			await pages.put(pageData, page.id)
 			for (const [id, file] of Object.entries(pageFiles)) {
-				if (file !== oldPage?.files[id]) await files.put({ pageId: page.id, file }, [page.id, id])
+				if (!storedPage || file !== oldPage?.files[id]) await files.put({ pageId: page.id, file }, [page.id, id])
 			}
 			for (const id of Object.keys(oldPage?.files ?? {})) {
 				if (!pageFiles[id]) await files.delete([page.id, id])
