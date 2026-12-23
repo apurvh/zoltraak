@@ -470,6 +470,9 @@ export function App() {
 			{board.loadState === 'temporary' && (
 				<p className="temporary-board-notice" role="status">Browser storage is unavailable. Drawings in this tab will be lost when it closes.</p>
 			)}
+			{document.pages.some((page) => page.recoveredMissingPage) && (
+				<p className="temporary-board-notice" role="status">Some saved page data was missing. Remaining drawings are available; missing pages are labeled in the page list.</p>
+			)}
 			<Excalidraw
 				key={canvasVersion}
 				excalidrawAPI={setApi}
