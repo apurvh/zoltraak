@@ -18,6 +18,23 @@ import { applyDocumentPatch, createDocumentPatch, isDocumentPatch } from '../lib
 type SaveFailure = 'retrying' | 'stopped' | null
 
 const DOCUMENT_SYNC_CHANNEL = 'zoltraak-document-sync'
+const CURRENT_PAGE_HINT = 'zoltraak-current-page'
+
+// Page selection is tiny and can be saved synchronously. An immediate reload
+// may interrupt the asynchronous IndexedDB transaction, but must not change
+// which already saved drawing opens. Storage restrictions remain non-fatal.
+function rememberCurrentPage(id: string) {
+	try { sessionStorage.setItem(CURRENT_PAGE_HINT, id) } catch { /* Storage unavailable. */ }
+}
+function withRememberedPage(document: ZoltraakDocument): ZoltraakDocument {
+	try {
+		const id = sessionStorage.getItem(CURRENT_PAGE_HINT)
+		if (id && document.pages.some(page => page.id === id && !page.recoveredMissingPage)) {
+			return { ...document, currentPageId: id }
+		}
+	} catch { /* Storage unavailable. */ }
+	return document
+}
 
 function createTabId() {
 	return globalThis.crypto?.randomUUID?.() ?? `tab-${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -35,15 +52,23 @@ export function useZoltraakDocument(onExternalDocument?: (document: ZoltraakDocu
 	const saveQueueRef = React.useRef<SaveQueue<ZoltraakDocument> | null>(null)
 	const retryCountRef = React.useRef<number | null>(null)
 	const [saveFailure, setSaveFailure] = React.useState<SaveFailure>(null)
+	const [hasConflictCopy, setHasConflictCopy] = React.useState(false)
 	const savedDocumentRef = React.useRef<ZoltraakDocument | undefined>(undefined)
 	const broadcastDocumentRef = React.useRef<ZoltraakDocument | undefined>(undefined)
 	if (!saveQueueRef.current) {
 		saveQueueRef.current = new SaveQueue(async (nextDocument) => {
 			setDocument(documentRef.current)
 			if (temporarySessionRef.current) return
-			broadcastChannelRef.current?.postMessage(createDocumentPatch(nextDocument, broadcastDocumentRef.current, tabIdRef.current))
-			broadcastDocumentRef.current = nextDocument
-			await saveDocument(nextDocument, savedDocumentRef.current)
+			const broadcastBase = broadcastDocumentRef.current
+			const conflicts = await saveDocument(nextDocument, savedDocumentRef.current)
+			if (conflicts.length) {
+				setHasConflictCopy(true)
+			} else {
+				// Publish only a committed snapshot, and never advertise a local
+				// conflict copy as if it had overwritten the original shared page.
+				broadcastChannelRef.current?.postMessage(createDocumentPatch(nextDocument, broadcastBase, tabIdRef.current))
+				if (broadcastDocumentRef.current === broadcastBase) broadcastDocumentRef.current = nextDocument
+			}
 			savedDocumentRef.current = nextDocument
 			if (retryCountRef.current !== null) {
 				if (documentRef.current === nextDocument) {
@@ -76,6 +101,7 @@ export function useZoltraakDocument(onExternalDocument?: (document: ZoltraakDocu
 	const persistDocument = React.useCallback((nextDocument: ZoltraakDocument) => {
 		const stampedDocument = withUpdatedAt(nextDocument)
 		documentRef.current = stampedDocument
+		rememberCurrentPage(stampedDocument.currentPageId)
 		setDocument(stampedDocument)
 		return saveQueueRef.current!.enqueue(stampedDocument)
 	}, [])
@@ -97,6 +123,7 @@ export function useZoltraakDocument(onExternalDocument?: (document: ZoltraakDocu
 			updatedAt: Math.max(blankDocument.updatedAt, documentRef.current?.updatedAt ?? 0),
 		})
 		documentRef.current = nextDocument
+		rememberCurrentPage(nextDocument.currentPageId)
 		setDocument(nextDocument)
 		sceneVersionsRef.current.clear()
 		await saveQueueRef.current!.enqueue(nextDocument)
@@ -153,9 +180,9 @@ export function useZoltraakDocument(onExternalDocument?: (document: ZoltraakDocu
 			try {
 				// Browsers without IndexedDB can still draw in this tab.
 				const temporary = !globalThis.indexedDB
-				const loaded = temporary ? createDefaultDocument() : await loadDocument(() => {
+				const loaded = temporary ? createDefaultDocument() : withRememberedPage(await loadDocument(() => {
 					if (isMounted) setLoadState('blocked')
-				})
+				}))
 				if (!isMounted) return
 				temporarySessionRef.current = temporary
 				documentRef.current = loaded
@@ -185,8 +212,13 @@ export function useZoltraakDocument(onExternalDocument?: (document: ZoltraakDocu
 			if (event.data.sourceTabId === tabIdRef.current) return
 			const current = documentRef.current
 			if (!current) return
+			// Do not discard a local debounced edit when a remote patch arrives.
+			// Queue the local snapshot first; the transactional conflict check
+			// preserves it if a different tab has already committed its own edit.
+			if (current !== broadcastDocumentRef.current) void saveQueueRef.current!.flush()
 			const next = applyDocumentPatch(current, event.data)
 			documentRef.current = next
+			rememberCurrentPage(next.currentPageId)
 			broadcastDocumentRef.current = next
 			saveQueueRef.current!.replacePending(next)
 			setDocument(next)
@@ -210,6 +242,7 @@ export function useZoltraakDocument(onExternalDocument?: (document: ZoltraakDocu
 		resetDocument,
 		updatePageScene,
 		saveFailure,
+		hasConflictCopy,
 		retrySave,
 	}
 }

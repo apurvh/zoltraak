@@ -481,6 +481,9 @@ export function App() {
 				onPointerUpdate={handlePointerUpdate}
 				onPointerUp={handlePointerUp}
 			/>
+			{board.hasConflictCopy && (
+				<aside className="save-warning" role="alert">Another tab edited the same drawing. Your version was saved as a conflict copy. Reopen the app after saving to see it.</aside>
+			)}
 			{board.saveFailure && (
 				<aside className="save-warning">
 					<span role="alert">
