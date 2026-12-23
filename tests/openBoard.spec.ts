@@ -196,8 +196,8 @@ test('divergent same-page writes retain both drawings and their images', async (
 		await saveDocument(base)
 		const shape = (id: string) => ({ id, type: 'image', fileId: id, version: 1, versionNonce: 1, isDeleted: false }) as any
 		const file = (id: string) => ({ id, dataURL: 'data:image/svg+xml,<svg/>', mimeType: 'image/svg+xml', created: 1 }) as any
-		const a = { ...base, updatedAt: base.updatedAt + 2, pages: [{ ...base.pages[0], updatedAt: base.updatedAt + 2, elements: [shape('a')], files: { a: file('a') } }] }
-		const b = { ...base, updatedAt: base.updatedAt + 1, pages: [{ ...base.pages[0], updatedAt: base.updatedAt + 1, elements: [shape('b')], files: { b: file('b') } }] }
+		const a = { ...base, updatedAt: base.updatedAt + 2, pages: [{ ...base.pages[0], updatedAt: base.updatedAt + 2, revision: 'a', elements: [shape('a')], files: { a: file('a') } }] }
+		const b = { ...base, updatedAt: base.updatedAt + 1, pages: [{ ...base.pages[0], updatedAt: base.updatedAt + 1, revision: 'b', elements: [shape('b')], files: { b: file('b') } }] }
 		await saveDocument(a, base)
 		const conflicts = await saveDocument(b, base)
 		const board = await loadDocument()
@@ -235,4 +235,29 @@ test('unlisted committed pages and their attachments can be reopened', async ({ 
 	await page.goto('/')
 	await expect(page.locator('canvas.interactive')).toBeVisible()
 	expect(await page.evaluate(() => window.__zoltraakTestApi!.getPages().map(page => page.name))).toEqual(['Page 1', 'Unlisted drawing'])
+})
+
+test('a missing manifest does not hide existing committed page rows', async ({ page }) => {
+	await page.route('**/storage-fixture', route => route.fulfill({ contentType: 'text/html', body: '<title>Fixture</title>' }))
+	await page.goto('/storage-fixture')
+	const recovered = await page.evaluate(async () => {
+		const path = '/src/lib/document.ts'
+		const { loadDocument, saveDocument } = await import(path) as typeof import('../src/lib/document')
+		const board = await loadDocument()
+		await saveDocument(board)
+		const db = await new Promise<IDBDatabase>((resolve, reject) => {
+			const request = indexedDB.open('zoltraak')
+			request.onsuccess = () => resolve(request.result)
+			request.onerror = () => reject(request.error)
+		})
+		const tx = db.transaction('documents', 'readwrite')
+		tx.objectStore('documents').delete('zoltraak-canvas')
+		await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error) })
+		db.close()
+		return [board.currentPageId, (await loadDocument()).currentPageId]
+	})
+	expect(recovered[1]).toBe(recovered[0])
+	await page.goto('/')
+	await expect(page.locator('canvas.interactive')).toBeVisible()
+	expect(await page.evaluate(() => window.__zoltraakTestApi!.getCurrentPageId())).toBe(recovered[0])
 })

@@ -70,6 +70,7 @@ export function applyDocumentPatch(document: ZoltraakDocument, patch: DocumentPa
 		const files = { ...previous?.files, ...changedFiles }
 		pages.set(page.id, { ...page, updatedAt: Math.max(page.updatedAt, previous?.updatedAt ?? 0), files: Object.fromEntries(fileIds.filter((id) => files[id]).map((id) => [id, files[id]])) })
 	}
+	if (!pages.size) return document
 	return {
 		...document,
 		updatedAt: Math.max(document.updatedAt, patch.updatedAt),

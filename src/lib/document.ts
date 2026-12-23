@@ -36,6 +36,9 @@ export type ZoltraakPage = {
 	id: string
 	name: string
 	updatedAt: number
+	// Unique revision distinguishes commits even if two tabs share a millisecond.
+	revision?: string
+	sceneRevision?: string
 	// A missing page record cannot be reconstructed from its ID or image attachments.
 	recoveredMissingPage?: true
 	elements: readonly ExcalidrawElement[]
@@ -85,6 +88,8 @@ export function createBlankPage(name: string): ZoltraakPage {
 		id: createId(),
 		name,
 		updatedAt: Date.now(),
+		revision: createId(),
+		sceneRevision: '[]',
 		elements: [],
 		appState: {
 			currentItemEndArrowhead: 'triangle_outline',
@@ -217,7 +222,7 @@ export function withPageScene(
 		...document,
 		pages: document.pages.map((page) =>
 			page.id === pageId
-				? { ...page, updatedAt: Math.max(Date.now(), page.updatedAt + 1), elements: [...elements], appState, files: { ...files } }
+				? { ...page, updatedAt: Math.max(Date.now(), page.updatedAt + 1), revision: createId(), sceneRevision: getSceneRevision(elements), elements: [...elements], appState, files: { ...files } }
 				: page
 		),
 	}
@@ -290,8 +295,14 @@ export async function loadDocument(onBlocked?: () => void): Promise<ZoltraakDocu
 }
 
 async function readSavedBoard(transaction: IDBPTransaction<ZoltraakDb, ['documents', 'pages', 'files'], 'readonly'>) {
-	const stored = await transaction.objectStore(DOCUMENT_STORE).get(DOCUMENT_KEY)
-	if (!stored) return createDefaultDocument()
+	let stored = await transaction.objectStore(DOCUMENT_STORE).get(DOCUMENT_KEY)
+	const hadManifest = !!stored
+	if (!stored) {
+		const ids = await transaction.objectStore('pages').getAllKeys()
+		if (!ids.length) return createDefaultDocument()
+		// A missing manifest is not proof that the page store is empty.
+		stored = { schemaVersion: 1, updatedAt: 0, currentPageId: ids[0], pageIds: ids }
+	}
 	if ('pages' in stored) {
 		await transaction.done
 		const migrated = await migrateLegacyBoard(transaction.db)
@@ -299,7 +310,7 @@ async function readSavedBoard(transaction: IDBPTransaction<ZoltraakDb, ['documen
 		return migrated ?? loadDocument()
 	}
 	const document = await readSplitBoard(transaction, stored)
-	if (!findImageRepairs(document.pages).length) return document
+	if (!hadManifest || !findImageRepairs(document.pages).length) return document
 	await transaction.done
 	return repairStoredImages(transaction.db)
 }
@@ -332,6 +343,7 @@ async function readSplitBoard(
 	})
 	const current = pages.find((page) => page?.id === metadata.currentPageId)
 	const document = normalizeDocument({ ...metadata, pages: recoveredPages })
+	for (const page of recoveredPages) document.updatedAt = Math.max(document.updatedAt, page.updatedAt)
 	document.currentPageId = current?.id ?? recoveredPages.find((page) => !page.recoveredMissingPage)?.id ?? recoveredPages[0].id
 	return document
 }
@@ -402,6 +414,9 @@ async function migrateLegacyBoard(db: IDBPDatabase<ZoltraakDb>) {
 }
 
 // Compare the actual scene revision rather than a wall-clock timestamp.
+export function getSceneRevision(elements: readonly ExcalidrawElement[]) {
+	return JSON.stringify(elements.map(element => [element.id, element.version, element.versionNonce, element.isDeleted]))
+}
 function sameScene(left: readonly ExcalidrawElement[], right: readonly ExcalidrawElement[]) {
 	return left.length === right.length && left.every((element, index) =>
 		element.id === right[index].id && element.version === right[index].version &&
@@ -446,17 +461,20 @@ export async function saveDocument(document: ZoltraakDocument, previous?: Zoltra
 			const storedPage = await pages.get(page.id)
 			// A recovery placeholder must never overwrite a real page restored by another tab.
 			if (storedPage && page.recoveredMissingPage && !storedPage.recoveredMissingPage) continue
-			if (storedPage && oldPage && !sameScene(storedPage.elements, oldPage.elements) &&
+			const sameBase = storedPage && oldPage && (storedPage.revision && oldPage.revision
+				? storedPage.revision === oldPage.revision : storedPage.updatedAt === oldPage.updatedAt)
+			if (storedPage && oldPage && !sameBase &&
+				(oldPage.sceneRevision !== undefined ? getSceneRevision(storedPage.elements) !== oldPage.sceneRevision : !sameScene(storedPage.elements, oldPage.elements)) &&
 				!sameScene(storedPage.elements, page.elements)) {
 				// Another writer changed the scene since our last durable snapshot.
 				// A mere viewport change must not replace that scene. For actual
 				// divergent edits, retain both complete drawings instead of silently
 				// choosing a winner by timestamp. Do not overwrite either original.
-				if (sameScene(page.elements, oldPage.elements)) continue
+				if (oldPage.sceneRevision !== undefined ? getSceneRevision(page.elements) === oldPage.sceneRevision : sameScene(page.elements, oldPage.elements)) continue
 				const id = createId()
 				const { files: conflictFiles, ...conflictPage } = page
 				const name = page.name + ' (conflict copy)'
-				await pages.put({ ...conflictPage, id, name }, id)
+				await pages.put({ ...conflictPage, id, name, sceneRevision: getSceneRevision(page.elements) }, id)
 				for (const [fileId, file] of Object.entries(conflictFiles)) await files.put({ pageId: id, file }, [id, fileId])
 				storedIds.add(id)
 				conflicts.push(name)
@@ -467,7 +485,7 @@ export async function saveDocument(document: ZoltraakDocument, previous?: Zoltra
 			if (storedPage && storedPage.updatedAt > page.updatedAt &&
 				(!oldPage || sameScene(page.elements, oldPage.elements))) continue
 			const { files: pageFiles, ...pageData } = page
-			await pages.put({ ...pageData, updatedAt: Math.max(page.updatedAt, storedPage?.updatedAt ?? 0) }, page.id)
+			await pages.put({ ...pageData, sceneRevision: getSceneRevision(page.elements), updatedAt: Math.max(page.updatedAt, storedPage?.updatedAt ?? 0) }, page.id)
 			for (const [id, file] of Object.entries(pageFiles)) {
 				if (!storedPage || file !== oldPage?.files[id] || await files.getKey([page.id, id]) === undefined) {
 					await files.put({ pageId: page.id, file }, [page.id, id])
