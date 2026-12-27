@@ -69,7 +69,7 @@ Keep all custom shortcuts in this spec:
 | Canvas | `d` | Draw the bundled Database image. |
 | Canvas | `q` | Draw the bundled Queue image. |
 | Canvas | `c` | Draw the bundled Cache image. |
-| Canvas | `z` | Reset zoom to exactly 100%. |
+| Canvas | `z` | Toggle between 100% and fitting the whole drawing. |
 | Anywhere in the app | `Command+K` or `Ctrl+K` | Open the page switcher. |
 | Page switcher | `ArrowUp` / `ArrowDown` | Move between results. |
 | Page switcher | `Enter` | Choose the highlighted result. |
@@ -79,11 +79,18 @@ Keep all custom shortcuts in this spec:
 
 - For `r`, `a`, `s`, `d`, `q`, and `c`, press the key, then drag on the canvas to place and size the element.
 - `q` and `c` use the same image placement flow as `s` and `d`. `q` replaces the editor's default tool-lock shortcut. `c` replaces its ellipse shortcut.
-- `z` acts like the Reset Zoom button. Both 50% and 200% become 100%. At 100%, zoom stays at 100%.
-- Keep the same scene point at the viewport center when resetting zoom.
-- Resetting zoom does not switch the active tool or change the selection.
 - Ignore single-key canvas shortcuts while typing in text fields or editable content. Keep modified shortcuts such as undo working normally.
 - Image placement supports cancellation, undo, redo, saving, and page changes.
 
-Canvas shortcut implementation: `src/hooks/useCanvasShortcuts.ts`.
+### Zoom with `z`
+
+- From any zoom other than 100%, press `z` to go to 100%. Center the current selection. If nothing is selected, keep the current view centered on the same point.
+- At 100%, press `z` to center all content on the current page, including unselected elements. Zoom out only if needed. Aim for 32 px of space on each side. Stop at 10% even if some content remains offscreen.
+- If the drawing fits at 100%, keep it at 100% even if there is less room for padding.
+- Press `z` again to return to 100%. Center the current selection using the combined bounds of all selected elements. With no selection, restore the previous 100% view.
+- Panning or zooming manually after fitting clears the saved position. The next `z` centers the selection at 100% or keeps the current center if nothing is selected. Changing pages clears the saved position too.
+- On an empty page, reset to 100% and keep the same center. At 100%, do nothing.
+- Keep the active tool and selection. Animate the change over 180 ms unless the user prefers reduced motion.
+
+Canvas shortcut implementation: `src/hooks/useCanvasShortcuts.ts` and `src/lib/zoomToggle.ts`.
 Workflow tests: `tests/t7.spec.ts`. Page switcher and Mermaid workflows also have tests in `tests/t2.spec.ts` and `tests/t3.spec.ts`.

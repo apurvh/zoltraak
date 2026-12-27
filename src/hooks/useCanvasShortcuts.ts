@@ -4,9 +4,11 @@ import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 import { defaultImages, getDefaultImageFileId } from '../lib/defaultImages'
 import { hasDefaultImageName } from '../lib/defaultImageLabels'
 import { DEFAULT_ARROWHEAD, SHAPE_ROUGHNESS } from '../lib/excalidrawScene'
+import { createZoomToggle } from '../lib/zoomToggle'
 
 type UseCanvasShortcutsOptions = {
-	apiRef: React.RefObject<ExcalidrawImperativeAPI | null>
+	api: ExcalidrawImperativeAPI | null
+	pageId: string | undefined
 	onOpenPageSwitcher: () => void
 }
 
@@ -25,15 +27,15 @@ function isTextInputTarget(target: EventTarget | null) {
 	)
 }
 
-export function useCanvasShortcuts({ apiRef, onOpenPageSwitcher }: UseCanvasShortcutsOptions) {
+export function useCanvasShortcuts({ api, pageId, onOpenPageSwitcher }: UseCanvasShortcutsOptions) {
 	React.useEffect(() => {
-		function handleCanvasShortcut(event: KeyboardEvent) {
+		if (!api) return
+		const zoom = createZoomToggle(api)
+		const handleCanvasShortcut = (event: KeyboardEvent) => {
 			if (isTextInputTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
 			const imageId = imageShortcuts[event.key]
 			if (!imageId && event.key !== 'z') return
 
-			const api = apiRef.current
-			if (!api) return
 			const appState = api.getAppState()
 			if ((imageId && appState.viewModeEnabled) || appState.newElement || appState.selectionElement || appState.editingTextElement || appState.openDialog) return
 
@@ -41,17 +43,7 @@ export function useCanvasShortcuts({ apiRef, onOpenPageSwitcher }: UseCanvasShor
 			event.stopImmediatePropagation()
 			if (event.repeat) return
 			if (event.key === 'z') {
-				// Match Reset Zoom: keep the scene point at the viewport center in place.
-				const zoomOffset = 1 - 1 / appState.zoom.value
-				api.updateScene({
-					appState: {
-						zoom: { value: 1 as typeof appState.zoom.value },
-						scrollX: appState.scrollX + appState.width / 2 * zoomOffset,
-						scrollY: appState.scrollY + appState.height / 2 * zoomOffset,
-						userToFollow: null,
-					},
-					captureUpdate: CaptureUpdateAction.EVENTUALLY,
-				})
+				zoom.toggle()
 				return
 			}
 
@@ -99,8 +91,11 @@ export function useCanvasShortcuts({ apiRef, onOpenPageSwitcher }: UseCanvasShor
 		}
 
 		window.addEventListener('keydown', handleCanvasShortcut, { capture: true })
-		return () => window.removeEventListener('keydown', handleCanvasShortcut, { capture: true })
-	}, [apiRef])
+		return () => {
+			window.removeEventListener('keydown', handleCanvasShortcut, { capture: true })
+			zoom.dispose()
+		}
+	}, [api, pageId])
 
 	React.useEffect(() => {
 		function handleKeyDown(event: KeyboardEvent) {
@@ -108,32 +103,32 @@ export function useCanvasShortcuts({ apiRef, onOpenPageSwitcher }: UseCanvasShor
 
 			if (event.key === 'r') {
 				event.preventDefault()
-				apiRef.current?.updateScene({
+				api?.updateScene({
 					appState: {
 						currentItemRoughness: SHAPE_ROUGHNESS,
 						currentItemRoundness: 'round',
 					},
 				})
-				apiRef.current?.setActiveTool({ type: 'rectangle' })
+				api?.setActiveTool({ type: 'rectangle' })
 				return
 			}
 
 			if (event.key === 'a') {
 				event.preventDefault()
-				apiRef.current?.updateScene({
+				api?.updateScene({
 					appState: {
 						currentItemEndArrowhead: DEFAULT_ARROWHEAD,
 						currentItemRoughness: SHAPE_ROUGHNESS,
 					},
 				})
-				apiRef.current?.setActiveTool({ type: 'arrow' })
+				api?.setActiveTool({ type: 'arrow' })
 			}
 		}
 
 		window.addEventListener('keydown', handleKeyDown)
 
 		return () => window.removeEventListener('keydown', handleKeyDown)
-	}, [apiRef])
+	}, [api])
 
 	React.useEffect(() => {
 		function handlePageSwitcherShortcut(event: KeyboardEvent) {

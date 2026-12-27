@@ -81,7 +81,8 @@ export function App() {
 	}, [])
 
 	useCanvasShortcuts({
-		apiRef,
+		api,
+		pageId: document?.currentPageId,
 		onOpenPageSwitcher: openPageSwitcher,
 	})
 	useDefaultImageLabelEditing(apiRef)

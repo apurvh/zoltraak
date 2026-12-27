@@ -1,49 +1,139 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
-for (const initialZoom of [0.5, 1, 2]) {
-	test(`T7: z resets ${initialZoom * 100}% zoom like the Reset Zoom button`, async ({ page }) => {
+async function readView(page: Page) {
+	return page.evaluate(() => {
+		const api = window.__zoltraakTestApi!
+		const state = api.getAppState()
+		return {
+			zoom: state.zoom.value,
+			x: state.width / (2 * state.zoom.value) - state.scrollX,
+			y: state.height / (2 * state.zoom.value) - state.scrollY,
+			tool: api.getCurrentToolId(),
+			selected: api.getSelectedShapeIds(),
+		}
+	})
+}
+
+test.describe('T7: z toggles actual size and fit', () => {
+	test.use({ viewport: { width: 1280, height: 720 } })
+
+	test.beforeEach(async ({ page }) => {
 		await page.goto('/')
 		await page.waitForFunction(() => window.__zoltraakTestApi?.getCurrentToolId())
-		await page.evaluate(() => window.__zoltraakTestApi!.resetDocument())
 		await page.mouse.click(100, 100)
+	})
+
+	async function draw(page: Page, right = 2400) {
 		await page.keyboard.press('r')
 		await page.mouse.move(220, 180)
 		await page.mouse.down()
 		await page.mouse.move(420, 320)
 		await page.mouse.up()
-		await expect.poll(() => page.evaluate(() => window.__zoltraakTestApi!.getSelectedShapeIds().length)).toBe(1)
-
-		const seedZoom = () => page.evaluate((value) => {
-			window.__zoltraakTestApi!.updateScene({ appState: {
-				zoom: { value }, scrollX: 125, scrollY: -75,
-			} })
-		}, initialZoom)
-		const readState = () => page.evaluate(() => {
+		await expect.poll(() => page.evaluate(() => window.__zoltraakTestApi!.getShapes().length)).toBe(1)
+		await page.evaluate(right => {
 			const api = window.__zoltraakTestApi!
-			const state = api.getAppState()
-			return {
-				zoom: state.zoom.value,
-				scrollX: state.scrollX,
-				scrollY: state.scrollY,
-				tool: api.getCurrentToolId(),
-				selected: api.getSelectedShapeIds(),
-			}
-		})
-		await seedZoom()
-		await expect.poll(async () => (await readState()).zoom).toBe(initialZoom)
-		const before = await readState()
-		await page.getByRole('button', { name: 'Reset zoom', exact: true }).click()
-		await expect.poll(async () => (await readState()).zoom).toBe(1)
-		const buttonResult = await readState()
-		expect(buttonResult.tool).toBe(before.tool)
-		expect(buttonResult.selected).toEqual(before.selected)
+			const shape = api.getShapes()[0].props
+			api.updateScene({
+				elements: [
+					{ ...shape, id: 'left', x: 0, y: 0 },
+					{ ...shape, id: 'middle', x: 400, y: 200 },
+					{ ...shape, id: 'right', x: right - 200, y: 400 },
+				],
+				appState: { scrollX: 125, scrollY: -75, selectedElementIds: {} },
+			})
+		}, right)
+		await expect.poll(() => readView(page)).toMatchObject({ x: 515, y: 435, selected: [] })
+	}
 
-		await seedZoom()
-		await expect.poll(async () => (await readState()).zoom).toBe(initialZoom)
-		await page.keyboard.press('z')
-		await expect.poll(readState).toEqual(buttonResult)
+	test('empty canvas resets like the Reset Zoom button', async ({ page }) => {
+		for (const value of [0.5, 1, 2]) {
+			const seed = () => page.evaluate(value => window.__zoltraakTestApi!.updateScene({
+				appState: { zoom: { value }, scrollX: 125, scrollY: -75 },
+			}), value)
+			await seed()
+			await expect.poll(() => readView(page)).toMatchObject({ zoom: value })
+			await page.getByRole('button', { name: 'Reset zoom', exact: true }).click()
+			await expect.poll(() => readView(page)).toMatchObject({ zoom: 1 })
+			const reset = await readView(page)
+			await seed()
+			await expect.poll(() => readView(page)).toMatchObject({ zoom: value })
+			await page.keyboard.press('z')
+			await expect.poll(() => readView(page)).toEqual(reset)
+		}
 	})
-}
+
+	test('fits with padding and restores the previous 100% view', async ({ page }) => {
+		await draw(page)
+		const before = await readView(page)
+		await page.keyboard.press('z')
+		await expect.poll(() => readView(page)).toEqual({ ...before, zoom: 0.5, x: 1200, y: 270 })
+		await page.keyboard.press('z')
+		await expect.poll(() => readView(page)).toEqual(before)
+	})
+
+	test('a second press reverses the animation, and reduced motion skips it', async ({ page }) => {
+		await draw(page)
+		const before = await readView(page)
+		const now = Date.now()
+		await page.clock.install({ time: now })
+		await page.clock.pauseAt(now + 10000)
+		await page.keyboard.press('z')
+		await page.clock.runFor(80)
+		const halfway = await readView(page)
+		expect(halfway.zoom).toBeGreaterThan(0.5)
+		expect(halfway.zoom).toBeLessThan(1)
+		await page.keyboard.press('z')
+		await page.clock.runFor(200)
+		await expect.poll(() => readView(page)).toEqual(before)
+		await page.emulateMedia({ reducedMotion: 'reduce' })
+		await page.keyboard.press('z')
+		await expect.poll(() => readView(page)).toMatchObject({ zoom: 0.5, x: 1200, y: 270 })
+	})
+
+	test('fits everything and centers the current selection at 100%', async ({ page }) => {
+		await draw(page)
+		await page.evaluate(() => window.__zoltraakTestApi!.updateScene({
+			appState: { selectedElementIds: { right: true }, zoom: { value: 2 } },
+		}))
+		await page.keyboard.press('z')
+		await expect.poll(() => readView(page)).toMatchObject({ zoom: 1, x: 2300, y: 470, selected: ['right'] })
+		await page.keyboard.press('z')
+		await expect.poll(() => readView(page)).toMatchObject({ zoom: 0.5, x: 1200, y: 270, selected: ['right'] })
+		await page.evaluate(() => window.__zoltraakTestApi!.updateScene({
+			appState: { selectedElementIds: { left: true, middle: true } },
+		}))
+		await page.keyboard.press('z')
+		await expect.poll(() => readView(page)).toMatchObject({ zoom: 1, x: 300, y: 170, selected: ['left', 'middle'] })
+	})
+
+	test('a drawing that just fits stays at 100% and toggles positions', async ({ page }) => {
+		await draw(page, 1260)
+		const before = await readView(page)
+		await page.keyboard.press('z')
+		await expect.poll(() => readView(page)).toEqual({ ...before, x: 630, y: 270 })
+		await page.keyboard.press('z')
+		await expect.poll(() => readView(page)).toEqual(before)
+	})
+
+	test('stops at 10% for oversized drawings', async ({ page }) => {
+		await draw(page, 20000)
+		await page.keyboard.press('z')
+		await expect.poll(() => readView(page)).toMatchObject({ zoom: 0.1, x: 10000, y: 270 })
+	})
+
+	test('manual pan or zoom discards the saved position', async ({ page }) => {
+		await draw(page)
+		for (const change of [{ scrollX: -100 }, { zoom: { value: 0.25 } }]) {
+			await page.keyboard.press('z')
+			await expect.poll(() => readView(page)).toMatchObject({ zoom: 0.5, x: 1200 })
+			await page.evaluate(appState => window.__zoltraakTestApi!.updateScene({ appState }), change)
+			await expect.poll(() => readView(page)).not.toMatchObject({ zoom: 0.5, x: 1200 })
+			const moved = await readView(page)
+			await page.keyboard.press('z')
+			await expect.poll(() => readView(page)).toEqual({ ...moved, zoom: 1 })
+		}
+	})
+})
 
 test('T7: both Command+K and Ctrl+K open the page switcher', async ({ page }) => {
 	await page.goto('/')
