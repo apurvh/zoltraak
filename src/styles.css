@@ -261,6 +261,37 @@ body {
 	height: 13px;
 }
 
+.page-switcher__error {
+	padding: 12px 16px;
+	color: #b42318;
+	font-size: 14px;
+}
+
+.page-switcher--dark .page-switcher__error {
+	color: #ff9b91;
+}
+
+.page-switcher__actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 12px 16px;
+}
+
+.page-switcher__actions button {
+	padding: 6px 12px;
+	border: 1px solid #707075;
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+	font: inherit;
+}
+
+.page-switcher--dark .page-switcher__actions {
+	color: #f5f5f3;
+}
+
 /* ── Mermaid Editor ───────────────────────────────────────────────── */
 
 .mermaid-editor-backdrop {

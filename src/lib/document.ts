@@ -138,6 +138,16 @@ export function getNextPageName(pages: PageSummary[]) {
 	return `Page ${index}`
 }
 
+export function getPageNameError(pages: PageSummary[], pageId: string, name: string): string | null {
+	const trimmedName = name.trim()
+	if (!trimmedName) return 'Enter a file name.'
+	if (/[\u0000-\u001f\u007f]/.test(trimmedName)) return 'File names cannot contain control characters.'
+	if (pages.some((page) => page.id !== pageId && page.name.trim().toLowerCase() === trimmedName.toLowerCase())) {
+		return 'A page with this name already exists.'
+	}
+	return null
+}
+
 export function serializeAppState(appState: AppState): StoredAppState {
 	return {
 		currentItemBackgroundColor: appState.currentItemBackgroundColor,

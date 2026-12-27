@@ -15,6 +15,7 @@ import {
 	createBlankPage,
 	getCurrentPage,
 	getPageSummaries,
+	getPageNameError,
 	serializeAppState,
 	withPageScene,
 	type ZoltraakDocument,
@@ -447,6 +448,35 @@ export function App() {
 		[documentRef, loadPageIntoCurrentApi, persistDocument, syncCurrentPageFromApi]
 	)
 
+	const renamePage = React.useCallback((pageId: string, name: string): string | null => {
+		const currentDocument = documentRef.current
+		const page = currentDocument?.pages.find((page) => page.id === pageId)
+		if (!currentDocument || !page) return 'This page is no longer available.'
+
+		const error = getPageNameError(currentDocument.pages, pageId, name)
+		if (error) return error
+		const trimmedName = name.trim()
+		if (page.name === trimmedName) return null
+
+		// Keep the scene and page ID intact, including any queued drawing changes.
+		void persistDocument({
+			...currentDocument,
+			pages: currentDocument.pages.map((candidate) => candidate.id === pageId ? {
+				...candidate,
+				name: trimmedName,
+				appState: { ...candidate.appState, name: trimmedName },
+				updatedAt: Math.max(Date.now(), candidate.updatedAt + 1),
+			} : candidate),
+		})
+		if (currentDocument.currentPageId === pageId) {
+			apiRef.current?.updateScene({
+				appState: { name: trimmedName },
+				captureUpdate: CaptureUpdateAction.NEVER,
+			})
+		}
+		return null
+	}, [documentRef, persistDocument])
+
 	if (!document) {
 		return (
 			<main className="app-shell board-opening">
@@ -504,6 +534,7 @@ export function App() {
 				onInsertDefaultImage={handleInsertDefaultImage}
 				onOpenMermaidToExcalidraw={openMermaidEditor}
 				onSwitchPage={switchPage}
+				onRenamePage={renamePage}
 				pages={getPageSummaries(document)}
 				theme={currentPage?.appState?.theme === 'dark' ? 'dark' : 'light'}
 			/>

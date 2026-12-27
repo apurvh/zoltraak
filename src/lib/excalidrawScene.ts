@@ -12,10 +12,15 @@ const subtleRectangleRoundness = {
 	value: RECTANGLE_CORNER_RADIUS,
 } as const
 
+function pageAppState(page: ZoltraakPage) {
+	// Excalidraw merges updates into the previous scene, so always supply an export name.
+	return { ...page.appState, name: page.appState.name ?? page.name }
+}
+
 export function pageInitialData(page: ZoltraakPage) {
 	return {
 		elements: page.elements,
-		appState: page.appState,
+		appState: pageAppState(page),
 		files: page.files,
 		scrollToContent: false,
 	}
@@ -23,7 +28,7 @@ export function pageInitialData(page: ZoltraakPage) {
 
 function pageUpdateAppState(page: ZoltraakPage, appState: AppState) {
 	return {
-		...page.appState,
+		...pageAppState(page),
 		selectedElementIds: {},
 		pendingImageElementId: null,
 		...(appState.pendingImageElementId

@@ -11,13 +11,15 @@ type PageSwitcherProps = {
 	onInsertDefaultImage: (image: DefaultImage) => void
 	onOpenMermaidToExcalidraw: () => void
 	onSwitchPage: (pageId: string) => void
+	onRenamePage: (pageId: string, name: string) => string | null
 	pages: PageSummary[]
 	theme: 'light' | 'dark'
 }
 
-type CommandOption = { type: 'command'; id: 'mermaid-to-excalidraw'; label: string }
+type CommandOption = { type: 'command'; id: 'mermaid-to-excalidraw' | 'rename-file'; label: string }
 
 const commandOptions: CommandOption[] = [
+	{ type: 'command', id: 'rename-file', label: 'Rename file' },
 	{ type: 'command', id: 'mermaid-to-excalidraw', label: 'Insert Mermaid diagram' },
 ]
 
@@ -118,10 +120,15 @@ export function PageSwitcher({
 	onInsertDefaultImage,
 	onOpenMermaidToExcalidraw,
 	onSwitchPage,
+	onRenamePage,
 	pages,
 	theme,
 }: PageSwitcherProps) {
 	const [query, setQuery] = React.useState('')
+	const [renamingPage, setRenamingPage] = React.useState<PageSummary | null>(null)
+	const [name, setName] = React.useState('')
+	const [renameError, setRenameError] = React.useState<string | null>(null)
+	const renameInputRef = React.useRef<HTMLInputElement | null>(null)
 	const [highlightedIndex, setHighlightedIndex] = React.useState(0)
 	const hasNavigatedOptionsRef = React.useRef(false)
 	const inputRef = React.useRef<HTMLInputElement | null>(null)
@@ -130,10 +137,27 @@ export function PageSwitcher({
 		if (!isOpen) return
 
 		setQuery('')
+		setRenamingPage(null)
+		setRenameError(null)
 		setHighlightedIndex(0)
 		hasNavigatedOptionsRef.current = false
 		window.requestAnimationFrame(() => inputRef.current?.focus())
 	}, [isOpen])
+
+	React.useEffect(() => {
+		if (renamingPage) {
+			renameInputRef.current?.focus()
+			renameInputRef.current?.select()
+		}
+	}, [renamingPage])
+
+	const startRename = React.useCallback(() => {
+		const page = pages.find((page) => page.id === currentPageId)
+		if (!page) return
+		setRenamingPage(page)
+		setName(page.name)
+		setRenameError(null)
+	}, [currentPageId, pages])
 
 	const options = getFilteredPageOptions(pages, query)
 
@@ -177,14 +201,15 @@ export function PageSwitcher({
 			if (option.type === 'create') {
 				createPage()
 			} else if (option.type === 'command') {
-				openMermaidToExcalidraw()
+				if (option.id === 'rename-file') startRename()
+				else openMermaidToExcalidraw()
 			} else if (option.type === 'default-image') {
 				insertDefaultImage(option.image)
 			} else {
 				switchToPage(option.page.id)
 			}
 		},
-		[createPage, insertDefaultImage, openMermaidToExcalidraw, options, switchToPage]
+		[createPage, insertDefaultImage, openMermaidToExcalidraw, options, startRename, switchToPage]
 	)
 
 	if (!isOpen) return null
@@ -201,12 +226,47 @@ export function PageSwitcher({
 	return (
 		<div className="page-switcher-backdrop" onMouseDown={onClose}>
 			<div
-				aria-label="Page switcher"
+				aria-label={renamingPage ? 'Rename file' : 'Page switcher'}
 				aria-modal="true"
 				className={`page-switcher page-switcher--${theme}`}
 				onMouseDown={(event) => event.stopPropagation()}
+				onKeyDown={(event) => {
+					if (event.key === 'Escape') {
+						event.preventDefault()
+						event.stopPropagation()
+						onClose()
+					}
+				}}
 				role="dialog"
 			>
+				{renamingPage ? (
+					<form onSubmit={(event) => {
+						event.preventDefault()
+						const error = onRenamePage(renamingPage.id, name)
+						setRenameError(error)
+						if (!error) onClose()
+					}}>
+						<div className="page-switcher__heading">Rename file</div>
+						<input
+							aria-label="File name"
+							aria-invalid={!!renameError}
+							aria-describedby={renameError ? 'rename-file-error' : undefined}
+							className="page-switcher__input"
+							onChange={(event) => {
+								setName(event.currentTarget.value)
+								setRenameError(null)
+							}}
+							ref={renameInputRef}
+							value={name}
+						/>
+						{renameError && <div className="page-switcher__error" id="rename-file-error" role="alert">{renameError}</div>}
+						<div className="page-switcher__actions">
+							<button onClick={onClose} type="button">Cancel</button>
+							<button type="submit">Rename</button>
+						</div>
+					</form>
+				) : (
+				<>
 				<input
 					aria-label="Search pages"
 					className="page-switcher__input"
@@ -257,10 +317,10 @@ export function PageSwitcher({
 							key = option.id
 							optionButton = (
 								<OptionButton
-									icon={<WandIcon className="page-switcher__icon" />}
+									icon={option.id === 'rename-file' ? <FileIcon className="page-switcher__icon" /> : <WandIcon className="page-switcher__icon" />}
 									isHighlighted={isHighlighted}
 									label={option.label}
-									onClick={openMermaidToExcalidraw}
+									onClick={() => selectOption(index)}
 									onMouseMove={() => handleMouseMove(index)}
 								/>
 							)
@@ -332,6 +392,8 @@ export function PageSwitcher({
 						)
 					})}
 				</div>
+				</>
+				)}
 			</div>
 		</div>
 	)
