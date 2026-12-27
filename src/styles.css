@@ -99,21 +99,31 @@ body {
 	justify-content: center;
 }
 
-@media (prefers-reduced-motion: no-preference) {
+.app-shell .excalidraw .help-icon {
+	animation: help-glow 1.6s ease-in-out 0.3s;
+	position: relative;
+	overflow: hidden;
+}
+
+.app-shell .excalidraw .help-icon::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	background: linear-gradient(110deg, transparent 25%, rgb(255 255 255 / 80%), transparent 75%);
+	transform: translateX(-100%);
+	animation: help-shine 1s ease-in-out 0.6s;
+}
+
+@media (prefers-reduced-motion: reduce) {
 	.app-shell .excalidraw .help-icon {
-		position: relative;
-		overflow: hidden;
-		animation: help-glow 1.6s ease-in-out 0.3s;
+		animation-duration: 2.6s;
 	}
 
 	.app-shell .excalidraw .help-icon::after {
-		content: '';
-		position: absolute;
-		inset: 0;
-		pointer-events: none;
-		background: linear-gradient(110deg, transparent 25%, rgb(255 255 255 / 80%), transparent 75%);
-		transform: translateX(-100%);
-		animation: help-shine 1s ease-in-out 0.6s;
+		transform: translateX(-28%);
+		opacity: 0;
+		animation: help-highlight 2.6s ease-in-out 0.3s;
 	}
 }
 
@@ -126,6 +136,10 @@ body {
 
 @keyframes help-shine {
 	to { transform: translateX(100%); }
+}
+
+@keyframes help-highlight {
+	35%, 65% { opacity: 0.85; }
 }
 
 .page-switcher-backdrop {
