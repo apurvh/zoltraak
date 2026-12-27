@@ -3,6 +3,7 @@ import { CaptureUpdateAction, convertToExcalidrawElements, Excalidraw, newElemen
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI, PointerDownState } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawElement, ExcalidrawImageElement } from '@excalidraw/excalidraw/element/types'
 import type { MermaidSubmitResult } from './components/MermaidEditor'
+import { HelpShortcuts } from './components/HelpShortcuts'
 import { MermaidEditorLoader } from './components/MermaidEditorLoader'
 import { PageSwitcher } from './components/PageSwitcher'
 import { useCanvasShortcuts } from './hooks/useCanvasShortcuts'
@@ -512,6 +513,7 @@ export function App() {
 				onPointerUpdate={handlePointerUpdate}
 				onPointerUp={handlePointerUp}
 			/>
+			<HelpShortcuts />
 			{board.hasConflictCopy && (
 				<aside className="save-warning" role="alert">Another tab edited the same drawing. Your version was saved as a conflict copy. Reopen the app after saving to see it.</aside>
 			)}

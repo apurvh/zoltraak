@@ -81,6 +81,53 @@ body {
 	display: none;
 }
 
+.excalidraw .HelpDialog .Dialog__content:has(> .help-shortcuts) > :not(.help-shortcuts) {
+	display: none;
+}
+
+.excalidraw .HelpDialog:not(.Dialog--fullscreen) .Modal__content {
+	max-width: 420px;
+}
+
+.excalidraw .HelpDialog .Island {
+	padding: 1.5rem;
+}
+
+.excalidraw .help-shortcuts kbd {
+	font-size: 0.75rem;
+	min-width: 1.75rem;
+	justify-content: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.app-shell .excalidraw .help-icon {
+		position: relative;
+		overflow: hidden;
+		animation: help-glow 1.6s ease-in-out 0.3s;
+	}
+
+	.app-shell .excalidraw .help-icon::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		background: linear-gradient(110deg, transparent 25%, rgb(255 255 255 / 80%), transparent 75%);
+		transform: translateX(-100%);
+		animation: help-shine 1s ease-in-out 0.6s;
+	}
+}
+
+@keyframes help-glow {
+	50% {
+		background-color: var(--color-primary-light);
+		box-shadow: 0 0 14px 3px rgb(124 108 255 / 60%);
+	}
+}
+
+@keyframes help-shine {
+	to { transform: translateX(100%); }
+}
+
 .page-switcher-backdrop {
 	position: fixed;
 	inset: 0;
